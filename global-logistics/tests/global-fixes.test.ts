@@ -7,7 +7,7 @@ import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { Actions } from "../server/src/actions";
+import { Actions, sniffMime } from "../server/src/actions";
 import { seedRows } from "../server/src/config";
 import * as schema from "../server/src/schema";
 
@@ -227,5 +227,36 @@ describe("M-04 demo dates are timezone-fixed", () => {
     expect(order?.fields.loadAt?.startsWith("2026-12-17")).toBe(true); // 22 Dec - 5 days
     const doc = rows.find((r) => r.section === "documents");
     expect(doc?.fields.expiry).toBe("2027-05-11"); // 22 Dec 2026 + 140 days
+  });
+});
+
+describe("H-04 content sniffing (magic bytes, not claimed MIME)", () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+  const exe = Buffer.from([0x4d, 0x5a, 0x90, 0, 3, 0, 0, 0]);
+  test("sniffMime detects real types and rejects binaries as text", () => {
+    expect(sniffMime(new Uint8Array(png))).toBe("image/png");
+    expect(sniffMime(new Uint8Array(exe))).toBeNull();
+    expect(sniffMime(new TextEncoder().encode("a,b\n1,2\n"))).toBe("text/csv");
+    expect(sniffMime(new TextEncoder().encode("%PDF-1.7\n"))).toBe("application/pdf");
+  });
+  test("upload rejects content/claimed-MIME mismatch, accepts matching PNG", async () => {
+    const { ctx, admin } = await setup();
+    const fields = { file: "x", type: "ملف أعمال", uploadedBy: "admin", status: "قيد المراجعة", rows: "1", branch: "فرع الرياض" };
+    // PNG bytes claiming to be CSV
+    await expect(call("uploadFile", ctx, {
+      token: admin.token, section: "file-review", name: "x.csv", mime: "text/csv",
+      dataBase64: png.toString("base64"), fields,
+    })).rejects.toThrow();
+    // EXE bytes claiming to be PNG
+    await expect(call("uploadFile", ctx, {
+      token: admin.token, section: "file-review", name: "x.png", mime: "image/png",
+      dataBase64: exe.toString("base64"), fields,
+    })).rejects.toThrow();
+    const up = await call("uploadFile", ctx, {
+      token: admin.token, section: "file-review", name: "x.png", mime: "image/png",
+      dataBase64: png.toString("base64"), fields,
+    });
+    const got = await call("getFile", ctx, { token: admin.token, fileId: up.fileId });
+    expect(got.mime).toBe("image/png");
   });
 });

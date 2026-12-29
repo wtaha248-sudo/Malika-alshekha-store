@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Archive, ArchiveRestore, ArrowLeft, BadgeCheck, BarChart3, Bell, BellRing, Boxes,
   Building2, CalendarDays, Check, ChevronDown, ClockAlert, ClipboardList, Cog,
@@ -2651,25 +2651,25 @@ export function App() {
     toastTimer.current = setTimeout(() => setToastMsg(""), 3200);
   };
 
-  const recordsQ = useQuery({
+  // M-06 client side: fetch server pages ON DEMAND only — first page on
+  // login, further pages when the user asks (button below). Never loop
+  // through every page into memory up front.
+  const recordsQ = useInfiniteQuery({
     queryKey: ["records", auth?.token],
-    queryFn: async () => {
+    initialPageParam: 1,
+    queryFn: async ({ pageParam }) => {
       const token = auth!.token;
-      const all: Rec[] = [];
-      let page = 1;
-      for (;;) {
-        const r = await api.listRecords({ token, page, pageSize: 200 });
-        all.push(...r.records);
-        if (!r.hasMore) break;
-        page += 1;
+      const r = await api.listRecords({ token, page: pageParam, pageSize: 200 });
+      if (pageParam === 1) {
+        // Latest audit entries ride along for the overview/audit views.
+        try {
+          const a = await api.listRecords({ token, section: "audit-log", page: 1, pageSize: 200 });
+          return { ...r, records: [...r.records, ...a.records] };
+        } catch { /* role has no audit access */ }
       }
-      // Latest audit entries ride along for the overview/audit views.
-      try {
-        const a = await api.listRecords({ token, section: "audit-log", page: 1, pageSize: 200 });
-        all.push(...a.records);
-      } catch { /* role has no audit access */ }
-      return { records: all };
+      return r;
     },
+    getNextPageParam: (last) => (last.hasMore ? last.page + 1 : undefined),
     enabled: authed,
   });
   // Demo seed is manual, admin-only, and the server refuses on non-empty data.
@@ -2706,7 +2706,8 @@ export function App() {
   }
 
   const def = sectionById(section);
-  const records = recordsQ.data?.records ?? [];
+  const records = recordsQ.data?.pages.flatMap((p) => p.records) ?? [];
+  const recordsTotal = recordsQ.data?.pages[0]?.total ?? 0;
   const newContacts = records.filter((r) => r.section === "contact-requests" && r.status === "جديد" && !r.archived).length;
   const alerts = records.filter((r) =>
     (r.section === "documents" && r.status !== "ساري" && !r.archived) ||
@@ -2817,7 +2818,7 @@ export function App() {
         </div>
 
         <div className="mt-5" key={section}>
-          {auth.user.role === "admin" && recordsQ.data && recordsQ.data.records.length === 0 ? (
+          {auth.user.role === "admin" && recordsQ.data && records.length === 0 ? (
             <div className="erp-card rounded-3xl p-10 text-center shadow-sm">
               <p className="font-semibold text-[var(--navy)]">قاعدة البيانات فارغة</p>
               <p className="mt-1 text-sm text-[var(--dim)]">يمكنك زرع بيانات تجريبية للعرض، أو البدء بإدخال بياناتك من الأقسام.</p>
@@ -2856,6 +2857,16 @@ export function App() {
             <TablePage def={def} records={records} toast={toast} />
           )}
         </div>
+
+        {recordsQ.hasNextPage && (
+          <div className="mt-5 text-center">
+            <button type="button" className={btnGhost} disabled={recordsQ.isFetchingNextPage}
+              onClick={() => void recordsQ.fetchNextPage()}>
+              {recordsQ.isFetchingNextPage ? "جارٍ التحميل…" :
+                `تحميل المزيد من السجلات (${records.filter((r) => r.section !== "audit-log").length} من ${recordsTotal})`}
+            </button>
+          </div>
+        )}
 
         <footer className="mt-8 pb-4 text-center text-xs text-[var(--dim)]">
           شركة جلوبال للخدمات اللوجستية | <span dir="ltr" className="font-bold tracking-widest text-cyan-300">ERP SYSTEM</span> — نسخة تجريبية ببيانات وهمية

@@ -78,6 +78,33 @@ function newToken(): string {
   return hex(crypto.getRandomValues(new Uint8Array(32)));
 }
 
+/* H-04 content sniffing: trust magic bytes, never the claimed MIME.
+   Returns the detected MIME or null when content matches nothing allowed. */
+export function sniffMime(bytes: Uint8Array): string | null {
+  const starts = (...sig: number[]) => sig.every((b, i) => bytes[i] === b);
+  const ascii = (from: number, s: string) =>
+    [...s].every((c, i) => bytes[from + i] === c.charCodeAt(0));
+  if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
+  if (starts(0xff, 0xd8, 0xff)) return "image/jpeg";
+  if (ascii(0, "RIFF") && ascii(8, "WEBP")) return "image/webp";
+  if (ascii(0, "%PDF-")) return "application/pdf";
+  // ZIP container: only accepted as XLSX (OOXML spreadsheet).
+  if (starts(0x50, 0x4b, 0x03, 0x04)) {
+    return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  }
+  // OLE2 compound file: legacy XLS.
+  if (starts(0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1)) return "application/vnd.ms-excel";
+  // Executables / other binaries are never text.
+  if (starts(0x4d, 0x5a) || starts(0x7f, 0x45, 0x4c, 0x46)) return null;
+  // Text (CSV/TXT): valid UTF-8, no NUL/control bytes besides tab/CR/LF.
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return null;
+    return text.includes(",") || text.includes(";") || text.includes("\t")
+      ? "text/csv" : "text/plain";
+  } catch { return null; }
+}
+
 /* ---------- permissions ---------- */
 const FINANCE = ["expenses", "settlements", "corrections", "import-expenses", "zatca"];
 const FLEET = ["routes", "pricing", "assignments", "contracts", "orders", "vehicles", "drivers",
@@ -583,6 +610,18 @@ export const Actions = {
       if (!/^[A-Za-z0-9+/=\s]+$/.test(args.dataBase64)) throw new Error("محتوى الملف غير صالح");
       const bytes = Uint8Array.from(atob(args.dataBase64.replace(/\s/g, "")), (c) => c.charCodeAt(0));
       if (bytes.length === 0 || bytes.length > 2 * 1024 * 1024) throw new Error("حجم الملف يجب أن يكون حتى 2 ميجا");
+      // Verify actual content; claimed MIME must match detected type.
+      // CSV/TXT are interchangeable text; XLS may arrive as octet-stream-ish
+      // spreadsheet types, so only the spreadsheet family cross-matches.
+      const detected = sniffMime(bytes);
+      const textFamily = new Set(["text/csv", "text/plain"]);
+      const sheetFamily = new Set(["application/vnd.ms-excel",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]);
+      const matches = detected !== null && (detected === args.mime ||
+        (textFamily.has(detected) && textFamily.has(args.mime)) ||
+        (sheetFamily.has(detected) && sheetFamily.has(args.mime)));
+      if (!matches) throw new Error("محتوى الملف لا يطابق نوعه المعلن");
+      const mime = detected;
       const digest = hex(await crypto.subtle.digest("SHA-256", bytes));
       const fileId = newToken();
       const fields = { ...args.fields, fileId, fileName: args.name, fileSize: String(bytes.length), sha256: digest };
@@ -597,7 +636,7 @@ export const Actions = {
             fields: JSON.stringify(fields), sort: Date.now(), ...stamp,
           }).returning(),
           db.insert(schema.files).values({
-            fileKey: fileId, name: args.name, mime: args.mime, size: bytes.length,
+            fileKey: fileId, name: args.name, mime, size: bytes.length,
             sha256: digest, dataBase64: args.dataBase64.replace(/\s/g, ""),
             section: args.section, ...stamp,
           }),

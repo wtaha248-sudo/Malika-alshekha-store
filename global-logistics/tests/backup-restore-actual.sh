@@ -2,8 +2,13 @@
 # Reproducible backup/restore proof on the actual app.db.
 #
 # Consistent snapshot: the snapshot is taken with SQLite's Online Backup
-# API (`.backup`) through a READ-ONLY connection (`mode=ro`) to the
-# original. The backup API produces a transactionally consistent copy
+# API (`.backup`) through an explicitly READ-ONLY connection to the
+# original: BOTH the CLI flag `sqlite3 -readonly` AND the URI
+# `mode=ro`. Every read in this script (integrity/dump/counts/journal
+# mode, and the .backup sources) likewise uses `sqlite3 -readonly`;
+# the only writable database handle is the throwaway restored.db in
+# the temp dir, which is the .restore target and never the original.
+# The backup API produces a transactionally consistent copy
 # even if the database is in WAL mode or being read concurrently; if
 # the source is modified mid-backup it restarts the copy so the result
 # is still one consistent point in time. A plain `cp` of the .db file
@@ -15,7 +20,8 @@
 #
 # Usage: bash tests/backup-restore-actual.sh [path-to-app.db]
 # Exit 0 only if ALL of these hold, otherwise exit 1 with a FAIL line:
-#   - original SHA-256 unchanged before/after
+#   - original SHA-256, size, mtime AND -wal size/SHA unchanged
+#     before/after (any external write during the run fails the proof)
 #   - PRAGMA integrity_check = "ok" on snapshot, backup AND restored
 #   - records count identical on snapshot, backup AND restored
 #   - __drizzle_migrations count identical on all three
@@ -31,9 +37,9 @@ trap 'rm -rf "$TMP"' EXIT
 
 fail() { echo "FAIL: $1"; exit 1; }
 sha() { sha256sum "$1" | awk '{print $1}'; }
-integrity() { sqlite3 "$1" 'PRAGMA integrity_check;'; }
-dump_sha() { sqlite3 "$1" '.dump' | sha256sum | awk '{print $1}'; }
-count() { sqlite3 "$1" "SELECT COUNT(*) FROM $2;" 2>/dev/null || echo "n/a"; }
+integrity() { sqlite3 -readonly "$1" 'PRAGMA integrity_check;'; }
+dump_sha() { sqlite3 -readonly "$1" '.dump' | sha256sum | awk '{print $1}'; }
+count() { sqlite3 -readonly "$1" "SELECT COUNT(*) FROM $2;" 2>/dev/null || echo "n/a"; }
 
 assert_integrity() { # label file
   local got; got="$(integrity "$2")"
@@ -48,21 +54,41 @@ assert_count() { # table snapshot backup restored
   [ "$s" = "$r" ] || fail "$table count differs: snapshot=$s restored=$r"
 }
 
+# State of the original + WAL sidecar, captured before and after.
+# The -wal file holds committed-but-not-checkpointed data, so its
+# size+SHA are part of the no-external-write proof. The -shm file is
+# only a volatile shared-memory index (no committed data); even a
+# read-only connection may touch its mtime, so it is reported for
+# transparency but not failed on.
+sidecar_state() { # file -> "absent" or "size sha256"
+  if [ -f "$1" ]; then echo "$(stat -c %s "$1") $(sha "$1")"; else echo "absent"; fi
+}
+orig_state() { echo "$(stat -c '%s %Y' "$SRC") $(sha "$SRC") wal:[$(sidecar_state "$SRC-wal")]"; }
+
 ORIG_BEFORE="$(sha "$SRC")"
+STATE_BEFORE="$(orig_state)"
 echo "original: $SRC"
 echo "original sha256 (before): $ORIG_BEFORE"
-[ -f "$SRC-wal" ] && echo "note: WAL sidecar present; snapshot via backup API is still consistent" || true
+echo "original state (before): size/mtime/sha/wal = $STATE_BEFORE"
+echo "shm (before, volatile index only): $(sidecar_state "$SRC-shm")"
+JOURNAL_MODE="$(sqlite3 -readonly "file:$SRC_ABS?mode=ro" 'PRAGMA journal_mode;')"
+echo "journal_mode (readonly): $JOURNAL_MODE"
+if [ "$JOURNAL_MODE" = "wal" ]; then
+  echo "note: WAL mode — snapshot via Online Backup API over -readonly/mode=ro is still one consistent point in time; -wal size+SHA are checked before/after"
+fi
 
 # 1) Consistent snapshot of the original via Online Backup API, read-only.
-sqlite3 "file:$SRC_ABS?mode=ro" ".backup '$TMP/snapshot.db'" \
-  || fail "consistent snapshot (.backup, mode=ro) failed"
+sqlite3 -readonly "file:$SRC_ABS?mode=ro" ".backup '$TMP/snapshot.db'" \
+  || fail "consistent snapshot (.backup, -readonly + mode=ro) failed"
 echo "snapshot sha256: $(sha "$TMP/snapshot.db")"
 assert_integrity snapshot "$TMP/snapshot.db"
 
 # 2) Backup from the snapshot, restore to a fresh file.
-sqlite3 "$TMP/snapshot.db" ".backup '$TMP/backup.db'" || fail ".backup from snapshot failed"
+sqlite3 -readonly "$TMP/snapshot.db" ".backup '$TMP/backup.db'" || fail ".backup from snapshot failed"
 echo "backup sha256:   $(sha "$TMP/backup.db")"
 assert_integrity backup "$TMP/backup.db"
+# .restore target is a fresh temp file (the only writable handle in
+# this script); the source backup.db is only read.
 sqlite3 "$TMP/restored.db" ".restore '$TMP/backup.db'" || fail ".restore failed"
 echo "restored sha256: $(sha "$TMP/restored.db")"
 assert_integrity restored "$TMP/restored.db"
@@ -89,6 +115,10 @@ echo "dump sha256(restored): $RESTORED_DUMP"
 
 # 5) Original untouched.
 ORIG_AFTER="$(sha "$SRC")"
+STATE_AFTER="$(orig_state)"
 echo "original sha256 (after):  $ORIG_AFTER"
+echo "original state (after):  size/mtime/sha/wal = $STATE_AFTER"
+echo "shm (after, volatile index only): $(sidecar_state "$SRC-shm")"
 [ "$ORIG_AFTER" = "$ORIG_BEFORE" ] || fail "original changed during run (external write?)"
-echo "OK consistent snapshot + backup/restore of actual $SRC; original untouched"
+[ "$STATE_AFTER" = "$STATE_BEFORE" ] || fail "original/WAL state changed during run (external write?): before=[$STATE_BEFORE] after=[$STATE_AFTER]"
+echo "OK consistent snapshot + backup/restore of actual $SRC; original untouched, no external write detected"

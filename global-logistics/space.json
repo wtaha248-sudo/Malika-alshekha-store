@@ -1,0 +1,8 @@
+{
+  "description": "برنامج إدارة أسطول نقل تجريبي لشركة جلوبال للخدمات اللوجستية، بهوية ERP كحلي داكنة وسداسيات ملونة وشريط علوي بترتيب جديد، مع ربط تجريبي بـZATCA وGPS وPetroApp وأنواع صيانة محددة مع بيان لكل شغل.",
+  "entry": "client/dist/index.html",
+  "name": "شركة جلوبال للخدمات اللوجستية",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "dr-l-stwl-nskh-erp"
+}

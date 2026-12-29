@@ -1,0 +1,105 @@
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px; --text-xs--line-height: 16px;
+  --text-sm: 14px; --text-sm--line-height: 20px;
+  --text-base: 16px; --text-base--line-height: 24px;
+  --text-lg: 18px; --text-lg--line-height: 28px;
+  --text-xl: 20px; --text-xl--line-height: 28px;
+  --text-2xl: 24px; --text-2xl--line-height: 32px;
+  --text-3xl: 30px; --text-3xl--line-height: 36px;
+}
+
+/* ERP identity everywhere — inside the program too, not just the landing:
+   deep navy gradient, glowing cyan/teal/orange/green/purple/pink hexagons. */
+:root {
+  color-scheme: dark;
+  --bg: #04182b;
+  --surface: #0a2a47;
+  --surface2: #0e3557;
+  --text: #e6f2fa;
+  --navy: #ffffff;
+  --dim: #aac4d8;
+  --border: #1e4c6e;
+  --accent: #22d3ee;
+  --accent2: #67e8f9;
+  --accent-soft: #0c3a52;
+  --gold: #fbbf24;
+  --gold-soft: #3a2f10;
+  --green: #4ade80; --green-soft: #0d3527;
+  --rose: #fb7185; --rose-soft: #3d1620;
+  --sky: #60a5fa; --sky-soft: #123152;
+  --on-accent: #04263b;
+  --radius: 16px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+html, body { font-family: "IBM Plex Sans Arabic", system-ui, sans-serif; }
+body {
+  color: var(--text);
+  background-color: #031627;
+  background-image:
+    radial-gradient(rgba(103, 232, 249, .13) 1px, transparent 1.4px),
+    radial-gradient(1100px 620px at 50% -5%, #0f4470 0%, #07263f 48%, #031627 100%);
+  background-size: 34px 34px, 100% 100%;
+  background-attachment: fixed;
+}
+.ltr { direction: ltr; unicode-bidi: embed; }
+.eyebrow { letter-spacing: .18em; font-size: 11px; font-weight: 700; color: var(--gold); text-transform: uppercase; }
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) { min-height: 2.25rem; }
+}
+
+.scroll-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+.scroll-thin::-webkit-scrollbar-thumb { background: #1e4c6e; border-radius: 99px; }
+::selection { background: rgba(34, 211, 238, .35); }
+
+@keyframes fadeUp { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.fade-up { animation: fadeUp .25s ease both; }
+@media (prefers-reduced-motion: reduce) { .fade-up { animation: none; } }
+
+/* Hexagons + dark navy ERP surfaces */
+.hex-clip { clip-path: polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%); }
+
+.erp-card {
+  background: linear-gradient(160deg, rgba(21, 72, 112, .94), rgba(7, 38, 63, .97) 60%, rgba(5, 28, 49, .98));
+  border: 1px solid rgba(103, 232, 249, .17);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, .38), inset 0 1px 0 rgba(255, 255, 255, .05);
+}
+.erp-card-inner {
+  background: linear-gradient(160deg, rgba(255, 255, 255, .055), rgba(255, 255, 255, .02));
+  border: 1px solid rgba(103, 232, 249, .16);
+}
+.erp-upload { border: 2px dashed rgba(34, 211, 238, .45); }
+.erp-sidebar {
+  --surface: #07263f; --surface2: rgba(255,255,255,.07); --text: #dbeafe;
+  --navy: #ffffff; --dim: #a9c2d6; --border: rgba(103,232,249,.16);
+  --accent: #22d3ee; --accent2: #67e8f9; --accent-soft: rgba(34,211,238,.16);
+  --gold: #fbbf24;
+  background: linear-gradient(180deg, #082a47 0%, #051c31 55%, #031627 100%);
+  color: var(--text);
+  border-color: rgba(103,232,249,.16);
+  box-shadow: 12px 0 34px rgba(0, 0, 0, .35);
+}
+
+/* Tables, filters and form controls on the navy identity */
+thead th {
+  color: #8be9f5;
+  background: linear-gradient(180deg, #0f3c61, #0c3050);
+  border-bottom: 1px solid rgba(103, 232, 249, .25);
+}
+tbody tr { border-color: rgba(103, 232, 249, .1); }
+input, select, textarea { color-scheme: dark; }
+input::placeholder, textarea::placeholder { color: #7e9bb3; }
+input:focus, select:focus, textarea:focus {
+  border-color: #22d3ee;
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, .22);
+}
+select option { background: #07263f; color: #e6f2fa; }

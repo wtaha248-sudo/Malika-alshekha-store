@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive, ArchiveRestore, ArrowLeft, BadgeCheck, BarChart3, Bell, BellRing, Boxes,
   Building2, CalendarDays, Check, ChevronDown, ClockAlert, ClipboardList, Cog,
@@ -21,6 +21,7 @@ import {
 
 type Rec = ApiResponse<typeof api, "listRecords">["records"][number];
 type SessionUser = ApiResponse<typeof api, "login">["user"];
+type DashboardStats = ApiResponse<typeof api, "dashboardStats">;
 const AuthCtx = createContext<{ token: string; user: SessionUser } | null>(null);
 const useAuth = () => useContext(AuthCtx)!;
 
@@ -1308,26 +1309,38 @@ function StaticFleetMap({ vehicles, selectedId, onSelect }: {
 }
 
 /* ---------------- Overview ---------------- */
-function Overview({ records, go, toast, onRefresh, lang }: {
-  records: Rec[]; go: (id: string) => void; toast: (m: string) => void; onRefresh: () => void; lang: LangCode;
+function Overview({ records, stats, go, toast, onRefresh, lang }: {
+  records: Rec[]; stats?: DashboardStats; go: (id: string) => void; toast: (m: string) => void; onRefresh: () => void; lang: LangCode;
 }) {
   const [quickOpen, setQuickOpen] = useState(false);
   const inSec = (id: string) => records.filter((r) => r.section === id && !r.archived);
-  const vehicles = inSec("vehicles"), drivers = inSec("drivers"), orders = inSec("orders"), docs = inSec("documents");
-  const expiringDocs = docs.filter((d) => d.status !== "ساري");
+  // M-06: KPIs/charts come from server aggregates over ALL scoped data,
+  // never from whichever page of records happens to be loaded. Loaded
+  // records are only a fallback while stats are in flight.
+  const cnt = (section: string, status?: string) => stats
+    ? stats.counts.filter((c) => c.section === section && !c.archived && (status === undefined || c.status === status))
+        .reduce((a, c) => a + c.n, 0)
+    : inSec(section).filter((r) => status === undefined || r.status === status).length;
+  const expiringDocs = stats
+    ? stats.alertRecords.filter((d) => d.section === "documents")
+    : inSec("documents").filter((d) => d.status !== "ساري");
+  const expiringCount = stats
+    ? stats.counts.filter((c) => c.section === "documents" && !c.archived && c.status !== "ساري").reduce((a, c) => a + c.n, 0)
+    : expiringDocs.length;
   const kpis = [
-    { label: "رحلات قيد التنفيذ", value: orders.filter((o) => o.status === "قيد التنفيذ").length, sub: "على الطريق الآن", icon: Navigation, sec: "tracking", color: "#22d3ee" },
-    { label: "المركبات المتاحة", value: vehicles.filter((v) => v.status === "متاحة").length, sub: "جاهزة للإسناد الآن", icon: Check, sec: "vehicles", color: "#4ade80" },
-    { label: "مستندات منتهية / قريبة", value: expiringDocs.length, sub: "تحتاج إلى تجديد", icon: FolderOpen, sec: "documents", color: "#fb7185" },
-    { label: "أوامر النقل", value: orders.length, sub: "أمر مسجل", icon: ClipboardList, sec: "orders", color: "#c084fc" },
-    { label: "السائقون النشطون", value: drivers.filter((d) => d.status === "نشط").length, sub: `من ${drivers.length} سائق`, icon: IdCard, sec: "drivers", color: "#fb923c" },
-    { label: "إجمالي المركبات", value: vehicles.length, sub: "مركبة ومقطورة", icon: Container, sec: "vehicles", color: "#38bdf8" },
+    { label: "رحلات قيد التنفيذ", value: cnt("orders", "قيد التنفيذ"), sub: "على الطريق الآن", icon: Navigation, sec: "tracking", color: "#22d3ee" },
+    { label: "المركبات المتاحة", value: cnt("vehicles", "متاحة"), sub: "جاهزة للإسناد الآن", icon: Check, sec: "vehicles", color: "#4ade80" },
+    { label: "مستندات منتهية / قريبة", value: expiringCount, sub: "تحتاج إلى تجديد", icon: FolderOpen, sec: "documents", color: "#fb7185" },
+    { label: "أوامر النقل", value: cnt("orders"), sub: "أمر مسجل", icon: ClipboardList, sec: "orders", color: "#c084fc" },
+    { label: "السائقون النشطون", value: cnt("drivers", "نشط"), sub: `من ${cnt("drivers")} سائق`, icon: IdCard, sec: "drivers", color: "#fb923c" },
+    { label: "إجمالي المركبات", value: cnt("vehicles"), sub: "مركبة ومقطورة", icon: Container, sec: "vehicles", color: "#38bdf8" },
   ];
+  const alertSrc = stats ? stats.alertRecords : records.filter((r) => !r.archived);
   const alerts = [
-    ...expiringDocs.map((d) => ({ text: `${d.title} — ${d.status} (${d.fields.expiry})`, sec: "documents", tone: d.status })),
-    ...inSec("workshop").filter((w) => w.status === "متأخر").map((w) => ({ text: `أمر عمل متأخر ${w.code} — ${w.fields.vehicle}`, sec: "workshop", tone: "متأخر" })),
-    ...inSec("contact-requests").filter((c) => c.status === "جديد").slice(0, 2).map((c) => ({ text: `طلب تواصل جديد: ${c.fields.subject}`, sec: "contact-requests", tone: "جديد" })),
-    ...inSec("inventory").filter((i) => i.status === "نفد").map((i) => ({ text: `نفد مخزون: ${i.fields.item}`, sec: "inventory", tone: "نفد" })),
+    ...alertSrc.filter((d) => d.section === "documents").map((d) => ({ text: `${d.title} — ${d.status} (${d.fields.expiry})`, sec: "documents", tone: d.status })),
+    ...alertSrc.filter((w) => w.section === "workshop" && w.status === "متأخر").map((w) => ({ text: `أمر عمل متأخر ${w.code} — ${w.fields.vehicle}`, sec: "workshop", tone: "متأخر" })),
+    ...alertSrc.filter((c) => c.section === "contact-requests" && c.status === "جديد").slice(0, 2).map((c) => ({ text: `طلب تواصل جديد: ${c.fields.subject}`, sec: "contact-requests", tone: "جديد" })),
+    ...alertSrc.filter((i) => i.section === "inventory" && i.status === "نفد").map((i) => ({ text: `نفد مخزون: ${i.fields.item}`, sec: "inventory", tone: "نفد" })),
   ].slice(0, 6);
   const activity = [42, 58, 47, 71, 64, 83, 76];
   const days = ["السبت", "الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة"];
@@ -1335,7 +1348,7 @@ function Overview({ records, go, toast, onRefresh, lang }: {
   const actX = (i: number) => 14 + (i / (activity.length - 1)) * 272;
   const actPoints = activity.map((v, i) => `${actX(i)},${110 - (v / maxAct) * 92}`).join(" ");
   const fleetByStatus = ["متاحة", "في رحلة", "صيانة", "موقوفة"].map((s) => ({
-    s, n: vehicles.filter((v) => v.status === s).length,
+    s, n: cnt("vehicles", s),
   }));
   const totalFleet = Math.max(1, fleetByStatus.reduce((a, b) => a + b.n, 0));
   const donutColors = ["#4ade80", "#22d3ee", "#fbbf24", "#fb7185"];
@@ -1346,9 +1359,9 @@ function Overview({ records, go, toast, onRefresh, lang }: {
     acc += frac;
     return seg;
   });
-  const orderByStatus = sectionById("orders").statuses.map((s) => ({ s, n: orders.filter((o) => o.status === s).length }));
+  const orderByStatus = sectionById("orders").statuses.map((s) => ({ s, n: cnt("orders", s) }));
   const maxOrders = Math.max(1, ...orderByStatus.map((o) => o.n));
-  const audit = inSec("audit-log").slice(-6).reverse();
+  const audit = stats ? stats.recentAudit : inSec("audit-log").slice(-6).reverse();
   const quickActions = [
     { label: "أمر نقل جديد", sec: "orders", icon: ClipboardList },
     { label: "عميل جديد", sec: "customers", icon: Users },
@@ -1508,7 +1521,7 @@ function Overview({ records, go, toast, onRefresh, lang }: {
       <div className="grid gap-4 xl:grid-cols-3">
         <section className="erp-card rounded-3xl p-5 shadow-sm" aria-label="أوامر حسب الحالة">
           <h2 className="text-lg font-bold text-[var(--navy)]">أوامر حسب الحالة</h2>
-          <p className="text-sm text-[var(--dim)]">أوامر النقل المسجلة ({orders.length})</p>
+          <p className="text-sm text-[var(--dim)]">أوامر النقل المسجلة ({cnt("orders")})</p>
           <ul className="mt-4 space-y-3">
             {orderByStatus.map((o) => (
               <li key={o.s}>
@@ -1534,7 +1547,7 @@ function Overview({ records, go, toast, onRefresh, lang }: {
               </svg>
               <div className="absolute inset-0 grid place-items-center text-center">
                 <div>
-                  <div className="text-2xl font-bold leading-none text-[var(--navy)]">{vehicles.length}</div>
+                  <div className="text-2xl font-bold leading-none text-[var(--navy)]">{cnt("vehicles")}</div>
                   <div className="mt-0.5 text-[11px] text-[var(--dim)]">مركبة</div>
                 </div>
               </div>
@@ -2651,31 +2664,45 @@ export function App() {
     toastTimer.current = setTimeout(() => setToastMsg(""), 3200);
   };
 
-  // M-06 client side: fetch server pages ON DEMAND only — first page on
-  // login, further pages when the user asks (button below). Never loop
-  // through every page into memory up front.
+  // M-06 client side: pagination is PER SECTION — entering a section loads
+  // its first server page, further pages of that same section on demand
+  // (button below). Small auxiliary sections a page needs (config records,
+  // users, provider rows) ride along on page 1. Dashboard numbers come
+  // from dashboardStats aggregates, not from loaded pages.
+  const auxSections = (id: string): string[] => {
+    const d = sectionById(id);
+    if (d.kind === "settings") return [`${id}-config`];
+    if (d.kind === "integrations") return ["integrations-config", "petroapp", "petroapp-config", "zatca", "zatca-config", "gps-link", "gps-config"];
+    if (d.kind === "roles") return ["roles-config", "users"];
+    return [];
+  };
   const recordsQ = useInfiniteQuery({
-    queryKey: ["records", auth?.token],
+    queryKey: ["records", auth?.token, section],
     initialPageParam: 1,
     queryFn: async ({ pageParam }) => {
       const token = auth!.token;
-      const r = await api.listRecords({ token, page: pageParam, pageSize: 200 });
+      const r = await api.listRecords({ token, section, page: pageParam, pageSize: 200 });
       if (pageParam === 1) {
-        // Latest audit entries ride along for the overview/audit views.
-        try {
-          const a = await api.listRecords({ token, section: "audit-log", page: 1, pageSize: 200 });
-          return { ...r, records: [...r.records, ...a.records] };
-        } catch { /* role has no audit access */ }
+        const aux = await Promise.all(auxSections(section).map(async (sec) => {
+          try { return (await api.listRecords({ token, section: sec, page: 1, pageSize: 200 })).records; }
+          catch { return []; }
+        }));
+        return { ...r, records: [...r.records, ...aux.flat()] };
       }
       return r;
     },
     getNextPageParam: (last) => (last.hasMore ? last.page + 1 : undefined),
     enabled: authed,
   });
+  const statsQ = useQuery({
+    queryKey: ["dashboard-stats", auth?.token, section],
+    queryFn: () => api.dashboardStats({ token: auth!.token }),
+    enabled: authed,
+  });
   // Demo seed is manual, admin-only, and the server refuses on non-empty data.
   const seed = useMutation({
     mutationFn: () => api.seedDemo({ token: auth!.token }),
-    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["records"] }); toast(r.seeded ? `زُرعت ${r.seeded} بيانات تجريبية` : "البيانات موجودة بالفعل — لم يتغير شيء"); },
+    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["records"] }); qc.invalidateQueries({ queryKey: ["dashboard-stats"] }); toast(r.seeded ? `زُرعت ${r.seeded} بيانات تجريبية` : "البيانات موجودة بالفعل — لم يتغير شيء"); },
     onError: (e) => toast(e instanceof Error ? e.message : "تعذّر الزرع"),
   });
 
@@ -2708,10 +2735,13 @@ export function App() {
   const def = sectionById(section);
   const records = recordsQ.data?.pages.flatMap((p) => p.records) ?? [];
   const recordsTotal = recordsQ.data?.pages[0]?.total ?? 0;
-  const newContacts = records.filter((r) => r.section === "contact-requests" && r.status === "جديد" && !r.archived).length;
-  const alerts = records.filter((r) =>
-    (r.section === "documents" && r.status !== "ساري" && !r.archived) ||
-    (r.section === "workshop" && r.status === "متأخر" && !r.archived)).slice(0, 6);
+  const stats = statsQ.data;
+  const newContacts = stats
+    ? stats.counts.filter((c) => c.section === "contact-requests" && c.status === "جديد" && !c.archived).reduce((a, c) => a + c.n, 0)
+    : 0;
+  const alerts = (stats?.alertRecords ?? []).filter((r) =>
+    (r.section === "documents" && r.status !== "ساري") ||
+    (r.section === "workshop" && r.status === "متأخر")).slice(0, 6);
   const go = (id: string) => { setSection(id); setBellOpen(false); window.scrollTo({ top: 0 }); };
   const DefIcon = icon(def.icon);
   const group = groupOf(def.id);
@@ -2818,7 +2848,7 @@ export function App() {
         </div>
 
         <div className="mt-5" key={section}>
-          {auth.user.role === "admin" && recordsQ.data && records.length === 0 ? (
+          {auth.user.role === "admin" && stats && stats.total === 0 ? (
             <div className="erp-card rounded-3xl p-10 text-center shadow-sm">
               <p className="font-semibold text-[var(--navy)]">قاعدة البيانات فارغة</p>
               <p className="mt-1 text-sm text-[var(--dim)]">يمكنك زرع بيانات تجريبية للعرض، أو البدء بإدخال بياناتك من الأقسام.</p>
@@ -2837,7 +2867,7 @@ export function App() {
                 onClick={() => recordsQ.refetch()}>إعادة المحاولة</button>
             </div>
           ) : def.kind === "overview" ? (
-            <Overview records={records} go={go} toast={toast} onRefresh={() => void recordsQ.refetch()} lang={lang} />
+            <Overview records={records} stats={stats} go={go} toast={toast} onRefresh={() => { void recordsQ.refetch(); void statsQ.refetch(); }} lang={lang} />
           ) : def.kind === "tracking" ? (
             <Tracking toast={toast} go={go} />
           ) : def.kind === "report" ? (
@@ -2863,7 +2893,7 @@ export function App() {
             <button type="button" className={btnGhost} disabled={recordsQ.isFetchingNextPage}
               onClick={() => void recordsQ.fetchNextPage()}>
               {recordsQ.isFetchingNextPage ? "جارٍ التحميل…" :
-                `تحميل المزيد من السجلات (${records.filter((r) => r.section !== "audit-log").length} من ${recordsTotal})`}
+                `تحميل المزيد من سجلات هذا القسم (${records.filter((r) => r.section === section).length} من ${recordsTotal})`}
             </button>
           </div>
         )}

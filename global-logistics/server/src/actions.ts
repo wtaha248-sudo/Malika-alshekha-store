@@ -281,6 +281,35 @@ function scopeStamp(user: User, fields: Record<string, string>, existing?: { com
   };
 }
 
+/* Shared read-scope conditions (role sections + company/branch/driver),
+   used by listRecords pagination and dashboardStats aggregates so both
+   see exactly the same data. */
+function readScopeConds(me: User, section?: string) {
+  const allowed = SECTIONS.map((x) => x.id)
+    .filter((id) => id !== "audit-log" && can(me.role, id, "read"));
+  const conds = [
+    ne(schema.records.section, "demo-topup-v2"),
+    ne(schema.records.section, "audit-log"),
+  ];
+  if (section) conds.push(eq(schema.records.section, section));
+  else if (me.role !== "admin" && me.role !== "ops") conds.push(inArray(schema.records.section, allowed));
+  if (me.company !== "*") {
+    conds.push(or(eq(schema.records.company, me.company),
+      ...(me.company === DEFAULT_COMPANY ? [eq(schema.records.company, "")] : []))!);
+  }
+  if (me.role === "driver") {
+    conds.push(or(
+      and(eq(schema.records.section, "my-trips"), eq(schema.records.owner, me.username)),
+      eq(schema.records.section, "overview"),
+    )!);
+  } else if (me.branch !== "*") {
+    conds.push(eq(schema.records.branch, me.branch));
+  } else if (me.role !== "admin" && me.role !== "ops") {
+    conds.push(ne(schema.records.branch, ""));
+  }
+  return conds;
+}
+
 export const Actions = {
   authStatus: defineAction({
     description: "Whether first-admin setup is still needed.",
@@ -422,28 +451,8 @@ export const Actions = {
       if (args.section && !allowed.includes(args.section) && !args.section.endsWith("-config")) {
         return { records: [], user, total: 0, page: args.page, pageSize: args.pageSize, hasMore: false };
       }
-      const conds = [
-        ne(schema.records.section, "demo-topup-v2"),
-        ne(schema.records.section, "audit-log"),
-      ];
-      if (args.section) conds.push(eq(schema.records.section, args.section));
-      else if (me.role !== "admin" && me.role !== "ops") conds.push(inArray(schema.records.section, allowed));
+      const conds = readScopeConds(me, args.section);
       if (args.archived !== undefined) conds.push(eq(schema.records.archived, args.archived ? 1 : 0));
-      if (me.company !== "*") {
-        conds.push(or(eq(schema.records.company, me.company),
-          ...(me.company === DEFAULT_COMPANY ? [eq(schema.records.company, "")] : []))!);
-      }
-      if (me.role === "driver") {
-        conds.push(or(
-          and(eq(schema.records.section, "my-trips"), eq(schema.records.owner, me.username)),
-          eq(schema.records.section, "overview"),
-        )!);
-      } else if (me.branch !== "*") {
-        // C-02 in SQL: branch users get only their branch, never empty-branch.
-        conds.push(eq(schema.records.branch, me.branch));
-      } else if (me.role !== "admin" && me.role !== "ops") {
-        conds.push(ne(schema.records.branch, ""));
-      }
       const where = and(...conds);
       const [c] = await db.select({ n: count() }).from(schema.records).where(where);
       const rows = await db.select().from(schema.records).where(where)
@@ -455,6 +464,56 @@ export const Actions = {
         .map(toRecord);
       const total = c?.n ?? 0;
       return { records, user, total, page: args.page, pageSize: args.pageSize, hasMore: offset + rows.length < total };
+    },
+  }),
+
+  dashboardStats: defineAction({
+    description: "Server-side dashboard aggregates over ALL records in the user's scope (not just the loaded page): counts by section/status/archived, alert records, recent audit.",
+    request: z.object({ token: tokenArg }),
+    response: z.object({
+      total: z.number(),
+      counts: z.array(z.object({
+        section: z.string(), status: z.string(), archived: z.boolean(), n: z.number(),
+      })),
+      alertRecords: z.array(recordSchema),
+      recentAudit: z.array(recordSchema),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const me = await requireUser(ctx, args.token);
+      const where = and(...readScopeConds(me));
+      const grouped = await db.select({
+        section: schema.records.section, status: schema.records.status,
+        archived: schema.records.archived, n: count(),
+      }).from(schema.records).where(where)
+        .groupBy(schema.records.section, schema.records.status, schema.records.archived);
+      const counts = grouped
+        .filter((g) => can(me.role, g.section, "read"))
+        .map((g) => ({ section: g.section, status: g.status, archived: g.archived === 1, n: g.n }));
+      const total = counts.reduce((a, c) => a + c.n, 0);
+      const alertRows = await db.select().from(schema.records).where(and(where,
+        eq(schema.records.archived, 0),
+        or(
+          and(eq(schema.records.section, "documents"), ne(schema.records.status, "ساري")),
+          and(eq(schema.records.section, "workshop"), eq(schema.records.status, "متأخر")),
+          and(eq(schema.records.section, "contact-requests"), eq(schema.records.status, "جديد")),
+          and(eq(schema.records.section, "inventory"), eq(schema.records.status, "نفد")),
+        )!,
+      )).orderBy(asc(schema.records.section), asc(schema.records.id)).limit(50);
+      const alertRecords = alertRows
+        .filter((r) => can(me.role, r.section, "read") && inScope(me, r.company, r.branch, r.owner, r.section))
+        .map(toRecord);
+      let recentAudit: ReturnType<typeof toRecord>[] = [];
+      if (can(me.role, "audit-log", "read")) {
+        const audits = await db.select().from(schema.auditLog)
+          .orderBy(desc(schema.auditLog.id)).limit(6);
+        recentAudit = audits.map((a) => ({
+          id: -a.id, section: "audit-log", code: "", title: a.entity, status: "",
+          fields: { time: a.time, user: a.username, action: a.action, entity: a.entity, details: a.details },
+          archived: false, company: DEFAULT_COMPANY, branch: "", owner: a.username,
+        }));
+      }
+      return { total, counts, alertRecords, recentAudit };
     },
   }),
 
@@ -706,10 +765,16 @@ export const Actions = {
           // rows carry it there); the rest get the admin-chosen branch.
           db.update(schema.records)
             .set({ branch: sql`json_extract(${schema.records.fields}, '$.branch')` })
-            .where(and(where, sql`json_extract(${schema.records.fields}, '$.branch') IS NOT NULL AND json_extract(${schema.records.fields}, '$.branch') != ''`)),
+            .where(and(where, sql`json_valid(${schema.records.fields}) AND json_extract(${schema.records.fields}, '$.branch') IS NOT NULL AND json_extract(${schema.records.fields}, '$.branch') != ''`)),
+          // Second update is restricted to records with NO branch inside
+          // their JSON fields — it can never overwrite a branch the first
+          // update just stamped from fields.branch (or any JSON branch),
+          // regardless of batch statement visibility.
           db.update(schema.records)
             .set({ branch: args.branch, ...(args.company ? { company: args.company } : {}) })
-            .where(where),
+            .where(and(where, sql`(NOT json_valid(${schema.records.fields})
+              OR json_extract(${schema.records.fields}, '$.branch') IS NULL
+              OR json_extract(${schema.records.fields}, '$.branch') = '')`)),
           auditInsert,
         ]);
       ctx.invalidateQueries();

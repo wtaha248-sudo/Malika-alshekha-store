@@ -88,11 +88,20 @@ describe("C-02 empty-branch isolation + stamping tool", () => {
     const { client, ctx, admin } = await setup();
     await client.execute(
       `INSERT INTO records (section,code,title,status,fields,archived,sort,company,branch,owner,created_at)
-       VALUES ('vehicles','OLD1','قديمة','متاحة','{"vehicle":"قديمة","branch":"فرع جدة"}',0,1,'','',  'admin',0)`,
+       VALUES ('vehicles','OLD1','قديمة','متاحة','{"vehicle":"قديمة","branch":"فرع جدة"}',0,1,'شركة أصلية','',  'admin',0),
+              ('vehicles','OLD2','قديمة٢','متاحة','{"vehicle":"قديمة٢"}',0,2,'','',  'admin',0),
+              ('vehicles','OLD3','قديمة٣','متاحة','{"vehicle":"قديمة٣","branch":""}',0,3,'','',  'admin',0)`,
     );
-    await call("stampLegacyRecords", ctx, { token: admin.token, branch: "فرع الرياض" });
-    const rows = await client.execute("SELECT branch FROM records WHERE code='OLD1'");
-    expect(rows.rows[0]!.branch).toBe("فرع جدة");
+    await call("stampLegacyRecords", ctx, {
+      token: admin.token, branch: "فرع الرياض", company: "شركة مختارة",
+    });
+    const rows = await client.execute("SELECT code, branch, company FROM records WHERE code LIKE 'OLD%' ORDER BY code");
+    // JSON branch wins; second update (chosen branch/company) must NOT
+    // touch OLD1 because its JSON carries a branch.
+    expect(rows.rows[0]).toMatchObject({ code: "OLD1", branch: "فرع جدة", company: "شركة أصلية" });
+    // No JSON branch (missing or empty) gets the chosen branch + company.
+    expect(rows.rows[1]).toMatchObject({ code: "OLD2", branch: "فرع الرياض", company: "شركة مختارة" });
+    expect(rows.rows[2]).toMatchObject({ code: "OLD3", branch: "فرع الرياض", company: "شركة مختارة" });
   });
 
   test("branch user writes are stamped with own branch; other branch invisible", async () => {
@@ -258,5 +267,46 @@ describe("H-04 content sniffing (magic bytes, not claimed MIME)", () => {
     });
     const got = await call("getFile", ctx, { token: admin.token, fileId: up.fileId });
     expect(got.mime).toBe("image/png");
+  });
+});
+
+describe("M-06 dashboard stats from full scoped data", () => {
+  test("counts cover all records beyond one page; branch scope applies", async () => {
+    const { ctx, admin, fleet } = await setup();
+    for (let i = 0; i < 25; i++) {
+      await call("saveRecord", ctx, {
+        token: admin.token, section: "customers",
+        fields: { nameAr: `عميل إحصاء ${i}`, status: "نشط", branch: "فرع الرياض" },
+      });
+    }
+    await call("saveRecord", ctx, {
+      token: admin.token, section: "vehicles",
+      fields: { vehicle: "شاحنة جدة", status: "متاحة", branch: "فرع جدة" },
+    });
+    await call("saveRecord", ctx, {
+      token: admin.token, section: "vehicles",
+      fields: { vehicle: "شاحنة بلا فرع", status: "متاحة" },
+    });
+    await call("saveRecord", ctx, {
+      token: admin.token, section: "documents",
+      fields: { doc: "استمارة منتهية", status: "منتهي", branch: "فرع الرياض" },
+    });
+
+    const page = await call("listRecords", ctx, { token: admin.token, section: "customers", page: 1, pageSize: 10 });
+    expect(page.records.length).toBe(10); // one page only
+    const stats = await call("dashboardStats", ctx, { token: admin.token });
+    const cust = stats.counts.find((c: any) => c.section === "customers" && c.status === "نشط");
+    expect(cust.n).toBe(25); // aggregate sees beyond the page
+    expect(stats.total).toBe(28);
+    expect(stats.alertRecords.some((r: any) => r.section === "documents")).toBe(true);
+    expect(stats.recentAudit.length).toBeGreaterThan(0);
+
+    // Branch user (الرياض): جدة + empty-branch vehicles excluded from stats.
+    const fleetStats = await call("dashboardStats", ctx, { token: fleet.token });
+    const fleetVehicles = fleetStats.counts
+      .filter((c: any) => c.section === "vehicles").reduce((a: number, c: any) => a + c.n, 0);
+    expect(fleetVehicles).toBe(0);
+    expect(fleetStats.total).toBe(26); // 25 customers + 1 document, all الرياض
+    expect(fleetStats.recentAudit.length).toBe(0); // no audit access
   });
 });
